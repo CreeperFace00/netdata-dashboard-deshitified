@@ -1012,8 +1012,13 @@ function enrichChartData(chart) {
 
         case 'disk':
             chart.menu = tmp;
-            var diskDevice = chart.id.slice(chart.type.length + 1);
-            if (diskDevice) chart.submenu = diskDevice;
+            // Block-device charts (disk.sda, disk_ops.sda, disk_ext.sda, ...) are grouped by the
+            // device in their id. disk_space.* / disk_inodes.* are per mount point: their id is a
+            // mangled path ("_" for "/") while the family is the real mount point, so keep that.
+            if (chart.type !== 'disk_space' && chart.type !== 'disk_inodes') {
+                var diskDevice = chart.id.slice(chart.type.length + 1);
+                if (diskDevice) chart.submenu = diskDevice;
+            }
             break;
 
         case 'apache':
