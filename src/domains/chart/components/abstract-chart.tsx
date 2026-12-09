@@ -165,6 +165,9 @@ export const AbstractChart = ({
         chartUuid={chartUuid}
         dimensionsVisibility={dimensionsVisibility}
         isRemotelyControlled={isRemotelyControlled}
+        // gaugeJS sizes its canvas buffer (incl. devicePixelRatio) only when it's created, so
+        // create a new gauge when the container size changes instead of stretching the old one
+        key={`${Math.round(chartWidth)}x${Math.round(chartHeight)}`}
         legendFormatValue={legendFormatValue}
         orderedColors={orderedColors}
         hoveredRow={hoveredRow}

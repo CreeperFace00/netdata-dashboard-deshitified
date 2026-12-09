@@ -7,9 +7,23 @@ import { Gauge } from "gaugeJS"
 import { Attributes } from "domains/chart/utils/transformDataAttributes"
 import { ChartMetadata, EasyPieChartData } from "domains/chart/chart-types"
 import { ChartLibraryName } from "domains/chart/utils/chartLibrariesSettings"
+import { patchAnimationUpdater, unregisterGauge } from "domains/chart/utils/gauge-animation"
 import {
   identity, sortBy, map, pipe, always,
 } from "ramda"
+
+patchAnimationUpdater()
+
+interface GaugeInstance {
+  animationSpeed: number
+  minValue: number
+  maxValue: number
+  set: (value: number) => void
+}
+
+// gaugeJS animationSpeed is the number of steps the needle takes to reach a new value
+const ANIMATION_SPEED = 32
+const NO_ANIMATION_SPEED = 1000000000
 
 const isSetByUser = (x: undefined | number): x is number => (
   typeof x === "number"
@@ -66,12 +80,17 @@ export const GaugeChart = ({
   unitsCurrent,
 }: Props) => {
   const chartCanvasElement = useRef<HTMLCanvasElement>(null)
-  const [chartInstance, setChartInstance] = useState()
+  const [chartInstance, setChartInstance] = useState<GaugeInstance | null>(null)
+  const hasDrawnFirstValue = useRef(false)
 
   const valueIndex = hoveredRow === -1
     ? 0
     : (chartData.result.length - 1 - hoveredRow) // because data for easy-pie-chart are flipped
-  const value = chartData.result[valueIndex]
+  const rawValue = chartData.result[valueIndex]
+  // hovering outside the returned data (or empty data) gives no usable value
+  const hasValue = typeof rawValue === "number" && Number.isFinite(rawValue)
+  const value = hasValue ? rawValue : 0
+  const isUndefined = showUndefined || !hasValue
 
   const {
     // if this is set, then we're overriding commonMin
@@ -79,8 +98,9 @@ export const GaugeChart = ({
     gaugeMaxValue: maxAttribute,
   } = attributes
 
-  const min = isSetByUser(minAttribute) ? minAttribute : chartData.min
-  const max = isSetByUser(maxAttribute) ? maxAttribute : chartData.max
+  const toFinite = (x: number) => (Number.isFinite(+x) ? +x : 0)
+  const min = toFinite(isSetByUser(minAttribute) ? minAttribute : chartData.min)
+  const max = toFinite(isSetByUser(maxAttribute) ? maxAttribute : chartData.max)
   // we should use minAttribute if it's existing
   // old app was using commonMin
 
@@ -107,69 +127,84 @@ export const GaugeChart = ({
   }, [safeMin, safeMax])
 
   const pcent = pipe(
-    always(((value - safeMin) * 100) / (safeMax - safeMin)),
+    // min === max (e.g. an idle metric that is all zeros) would give 0/0
+    always(safeMax > safeMin ? ((value - safeMin) * 100) / (safeMax - safeMin) : 0),
     // bug fix for gauge.js 1.3.1
     // if the value is the absolute min or max, the chart is broken
     (_pcent: number) => Math.max(0.001, _pcent),
     (_pcent: number) => Math.min(99.999, _pcent),
   )()
 
+  // Create the gauge once per mount. gaugeJS sizes its canvas buffer only when it is created,
+  // so AbstractChart remounts this component (via `key`) when the chart size changes.
   useEffect(() => {
-    if (chartCanvasElement.current && !chartInstance) {
-      const {
-        gaugePointerColor = window.NETDATA.themes.current.gauge_pointer,
-        gaugeStrokeColor = window.NETDATA.themes.current.gauge_stroke,
-        gaugeStartColor = orderedColors[0],
-        gaugeStopColor,
-        gaugeGenerateGradient = false,
-      } = attributes
-
-      const options = {
-        lines: 12, // The number of lines to draw
-        angle: 0.14, // The span of the gauge arc
-        lineWidth: 0.57, // The line thickness
-        radiusScale: 1.0, // Relative radius
-        pointer: {
-          length: 0.85, // 0.9 The radius of the inner circle
-          strokeWidth: 0.045, // The rotation offset
-          color: gaugePointerColor, // Fill color
-        },
-
-        // If false, the max value of the gauge will be updated if value surpass max
-        // If true, the min value of the gauge will be fixed unless you set it manually
-        limitMax: true,
-        limitMin: true,
-        colorStart: gaugeStartColor,
-        colorStop: gaugeStopColor,
-        strokeColor: gaugeStrokeColor,
-        generateGradient: (gaugeGenerateGradient === true), // gmosx:
-        gradientType: 0,
-        highDpiSupport: true, // High resolution support
-      }
-
-      const newChartInstance = new Gauge(chartCanvasElement.current).setOptions(options)
-
-      // we will always feed a percentage (copied from old dashboard)
-      newChartInstance.minValue = 0
-      newChartInstance.maxValue = 100
-
-      setChartInstance(newChartInstance)
+    if (!chartCanvasElement.current) {
+      return undefined
     }
-  }, [attributes, chartData, chartInstance, chartWidth, orderedColors])
+    const {
+      gaugePointerColor = window.NETDATA.themes.current.gauge_pointer,
+      gaugeStrokeColor = window.NETDATA.themes.current.gauge_stroke,
+      gaugeStartColor = orderedColors[0],
+      gaugeStopColor,
+      gaugeGenerateGradient = false,
+    } = attributes
+
+    const options = {
+      lines: 12, // The number of lines to draw
+      angle: 0.14, // The span of the gauge arc
+      lineWidth: 0.57, // The line thickness
+      radiusScale: 1.0, // Relative radius
+      pointer: {
+        length: 0.85, // 0.9 The radius of the inner circle
+        strokeWidth: 0.045, // The rotation offset
+        color: gaugePointerColor, // Fill color
+      },
+
+      // If false, the max value of the gauge will be updated if value surpass max
+      // If true, the min value of the gauge will be fixed unless you set it manually
+      limitMax: true,
+      limitMin: true,
+      colorStart: gaugeStartColor,
+      colorStop: gaugeStopColor,
+      strokeColor: gaugeStrokeColor,
+      generateGradient: (gaugeGenerateGradient === true), // gmosx:
+      gradientType: 0,
+      highDpiSupport: true, // High resolution support
+    }
+
+    const newChartInstance: GaugeInstance = new Gauge(chartCanvasElement.current)
+      .setOptions(options)
+
+    // we will always feed a percentage (copied from old dashboard)
+    newChartInstance.minValue = 0
+    newChartInstance.maxValue = 100
+
+    setChartInstance(newChartInstance)
+
+    return () => {
+      // gaugeJS never forgets a gauge on its own
+      unregisterGauge(newChartInstance)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // update with value
   useEffect(() => {
-    if (chartInstance) {
-      // gauge animation
-      const shouldUseAnimation = hoveredRow === -1 && !showUndefined
-      // animation doesn't work in newest, 1.3.7 version!
-      const speed = shouldUseAnimation ? 32 : 1000000000
-      chartInstance.animationSpeed = speed
-      setTimeout(() => {
-        chartInstance.set(showUndefined ? 0 : pcent)
-      }, 0)
+    if (!chartInstance) {
+      return undefined
     }
-  }, [chartInstance, chartHeight, chartWidth, hoveredRow, pcent, showUndefined])
+    const timeoutId = window.setTimeout(() => {
+      // animate only regular updates; draw the first value (after mount / remount) and hovered
+      // values immediately, so the needle doesn't sweep up from 0 every time
+      const shouldUseAnimation = hasDrawnFirstValue.current && hoveredRow === -1 && !isUndefined
+      chartInstance.animationSpeed = shouldUseAnimation ? ANIMATION_SPEED : NO_ANIMATION_SPEED
+      chartInstance.set(isUndefined ? 0 : pcent)
+      hasDrawnFirstValue.current = true
+    }, 0)
+    return () => {
+      window.clearTimeout(timeoutId)
+    }
+  }, [chartInstance, hoveredRow, pcent, isUndefined])
 
   const valueFontSize = Math.floor(chartHeight / 5)
   const valueTop = Math.round((chartHeight - valueFontSize) / 3.2)
@@ -201,7 +236,7 @@ export const GaugeChart = ({
           top: valueTop,
         }}
       >
-        {legendFormatValue(showUndefined ? null : value)}
+        {legendFormatValue(isUndefined ? null : value)}
       </span>
       <span
         className="gaugeChartTitle"
@@ -221,10 +256,10 @@ export const GaugeChart = ({
         {unitsCurrent}
       </span>
       <span className="gaugeChartMin" style={{ fontSize: minMaxFontSize }}>
-        {legendFormatValue(showUndefined ? null : safeMin)}
+        {legendFormatValue(isUndefined ? null : safeMin)}
       </span>
       <span className="gaugeChartMax" style={{ fontSize: minMaxFontSize }}>
-        {legendFormatValue(showUndefined ? null : safeMax)}
+        {legendFormatValue(isUndefined ? null : safeMax)}
       </span>
     </div>
   )
