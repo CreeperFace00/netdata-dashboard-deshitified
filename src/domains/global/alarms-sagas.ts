@@ -7,6 +7,7 @@ import {
 import { axiosInstance } from "utils/api"
 import { serverStatic } from "utils/server-detection"
 import { name2id } from "utils/name-2-id"
+import { sanitizeDeep } from "utils/xss"
 
 import {
   startAlarmsAction, StartAlarmsPayload, fetchAllAlarmsAction, updateActiveAlarmsAction,
@@ -241,31 +242,38 @@ function* notifyAll(serverDefault: string, activeAlarms: ActiveAlarms) {
 }
 
 
-function* get(what: string, serverDefault: string) {
+export function* get(what: string, serverDefault: string) {
   const { data } = yield call(axiosInstance.get, `${serverDefault}/api/v1/alarms?${what}`)
   if (firstNotificationId === 0 && typeof data.latest_alarm_log_unique_id === "number") {
     firstNotificationId = data.latest_alarm_log_unique_id
   }
-  return data
+  // alarm names, info, families, etc. are rendered with innerHTML by the alarms modal
+  return sanitizeDeep(data)
 }
 
-function* alarmsLoop(serverDefault: string) {
+export function* alarmsLoop(serverDefault: string) {
   while (true) {
-    const activeAlarms = (yield call(get, "active", serverDefault)) as ActiveAlarms
-    if (activeAlarms) {
-      yield put(updateActiveAlarmsAction({ activeAlarms }))
-      if (
-        hasGivenNotificationPermissions()
-        // timestamps in seconds
-        && (activeAlarms.latest_alarm_log_unique_id > lastNotificationId)
-      ) {
-        yield call(notifyAll, serverDefault, activeAlarms)
+    try {
+      const activeAlarms = (yield call(get, "active", serverDefault)) as ActiveAlarms
+      if (activeAlarms) {
+        yield put(updateActiveAlarmsAction({ activeAlarms }))
+        if (
+          hasGivenNotificationPermissions()
+          // timestamps in seconds
+          && (activeAlarms.latest_alarm_log_unique_id > lastNotificationId)
+        ) {
+          yield call(notifyAll, serverDefault, activeAlarms)
 
-        if (activeAlarms.status === false) {
-          // Health monitoring is disabled on this netdata
-          break
+          if (activeAlarms.status === false) {
+            // Health monitoring is disabled on this netdata
+            break
+          }
         }
       }
+    } catch (error) {
+      // e.g. the agent restarted or the proxy timed out - keep the last known state and retry,
+      // an uncaught error would stop alarm polling for the rest of the session
+      console.warn("failed to fetch alarms, retrying", error) // eslint-disable-line no-console
     }
     yield delay(ALARMS_UPDATE_EVERY)
   }
@@ -287,9 +295,15 @@ type FetchAllAlarmsPayload = {
   callback: (x: unknown) => void,
   serverDefault: string,
 }
-function* fetchAllAlarmsSaga({ payload }: Action<FetchAllAlarmsPayload>) {
+export function* fetchAllAlarmsSaga({ payload }: Action<FetchAllAlarmsPayload>) {
   const { callback, serverDefault } = payload
-  const allAlarms = yield call(get, "all", serverDefault)
+  let allAlarms = null
+  try {
+    allAlarms = yield call(get, "all", serverDefault)
+  } catch (error) {
+    // the alarms modal shows "failed to load alarm data!" for null
+    console.warn("failed to fetch all alarms", error) // eslint-disable-line no-console
+  }
   callback(allAlarms)
 }
 
