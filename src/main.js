@@ -2007,6 +2007,8 @@ function alarmsUpdateModal() {
         loadBootstrapTable(function () {
             $('#alarms_log_table').bootstrapTable({
                 url: `${serverDefault}/api/v1/alarm_log?all`,
+                // cell values come from the agent - insert them as text, not HTML
+                escape: true,
                 cache: false,
                 pagination: true,
                 pageSize: 10,
@@ -2711,15 +2713,6 @@ function jsonStringifyFn(obj) {
     });
 }
 
-function jsonParseFn(str) {
-    return JSON.parse(str, function (key, value) {
-        if (typeof value != 'string') {
-            return value;
-        }
-        return (value.substring(0, 8) == 'function') ? eval('(' + value + ')') : value;
-    });
-}
-
 // --------------------------------------------------------------------
 
 var snapshotOptions = {
@@ -2868,20 +2861,9 @@ window.loadSnapshot = () => {
                 urlOptions.hash = '#';
             }
 
-            if (typeof tmpSnapshotData.info !== 'undefined') {
-                var info = jsonParseFn(tmpSnapshotData.info);
-                if (typeof info.menu !== 'undefined') {
-                    netdataDashboard.menu = info.menu;
-                }
-
-                if (typeof info.submenu !== 'undefined') {
-                    netdataDashboard.submenu = info.submenu;
-                }
-
-                if (typeof info.context !== 'undefined') {
-                    netdataDashboard.context = info.context;
-                }
-            }
+            // The snapshot's "info" (menu/submenu/context definitions) is deliberately ignored: it
+            // contains functions and raw HTML that used to be eval()'d / injected, which let a
+            // crafted snapshot file run code. The locally served dashboard_info.js is used instead.
 
             if (typeof tmpSnapshotData.compression !== 'string') {
                 tmpSnapshotData.compression = 'none';

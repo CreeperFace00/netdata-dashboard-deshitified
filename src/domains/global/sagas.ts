@@ -8,6 +8,7 @@ import { Action } from "redux-act"
 
 import { NETDATA_REGISTRY_SERVER } from "utils/utils"
 import { axiosInstance } from "utils/api"
+import { isSafeLinkUrl, sanitizeDeep } from "utils/xss"
 import { sidePanelTransitionTimeInSeconds } from "components/space-panel/settings"
 import { fetchInfoAction } from "domains/chart/actions"
 
@@ -81,8 +82,9 @@ const accessRegistry: AccessRegistry = ({
     url,
   },
   withCredentials: true, // required for the cookie
-}).then(({ data }) => {
-  // todo xss check
+}).then(({ data: rawData }) => {
+  // machine names and urls from the registry are rendered with innerHTML (and used as links)
+  const data = sanitizeDeep(rawData)
   const isRedirect = typeof data.registry === "string"
 
   let returnData = data
@@ -103,7 +105,7 @@ const accessRegistry: AccessRegistry = ({
     }
     return { registryServer }
   }
-  const urls = data.urls.filter((u: [string, string]) => u[1] !== MASKED_DATA)
+  const urls = data.urls.filter((u: [string, string]) => u[1] !== MASKED_DATA && isSafeLinkUrl(u[1]))
   return {
     personGuid: data.person_guid || null,
     registryServer,

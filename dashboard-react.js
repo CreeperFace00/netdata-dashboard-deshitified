@@ -382,7 +382,9 @@ NETDATA.unpause = () => {}
 // XSS checks
 
 NETDATA.xss = {
-  enabled: (typeof netdataCheckXSS === 'undefined') ? false : netdataCheckXSS,
+  // escape agent-provided strings (chart titles, families, ...) by default - they are rendered
+  // with innerHTML; a page can still opt out by setting netdataCheckXSS = false
+  enabled: (typeof netdataCheckXSS === 'undefined') ? true : netdataCheckXSS,
   enabled_for_data: (typeof netdataCheckXSS === 'undefined') ? false : netdataCheckXSS,
 
   string: function (s) {
