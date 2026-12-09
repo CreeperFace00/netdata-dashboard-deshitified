@@ -710,26 +710,59 @@
     <script type="text/javascript" src="dashboard-react.js"></script>
 
     <script>
-      const show404 = function() {
-        const overlayEl = document.getElementById('loadOverlay');
-        overlayEl.innerHTML = '404 Page not found<br/><div style="font-size: 3vh;">We cannot load files from this path - No Netdata server detected</div>';
-        window.NETDATA = null
-      }
+      (function() {
+        const showMessage = function(title, details) {
+          const overlayEl = document.getElementById('loadOverlay');
+          overlayEl.style.display = '';
+          // the regular splash colors are deliberately faint - errors must be readable
+          overlayEl.style.color = theme == 'slate' ? '#ddd' : '#333';
+          overlayEl.innerHTML = title + '<br/><div style="font-size: 3vh;">' + details + '</div>';
+        }
 
-      const pathname = location.pathname.replace("/v1", "")
-      fetch(location.origin + pathname + "/version.txt").then(function(res) {
-        if (res.url && /index\.html/.test(res.url)) {
-          show404()
-          return
+        const show404 = function() {
+          showMessage('404 Page not found', 'We cannot load files from this path - No Netdata server detected');
+          window.NETDATA = null
         }
-        return res.text()
-      }).then(function(payload) {
-        if (/</.test(payload)) {
-          show404()
+
+        // directory of this page without a file name (e.g. /v1/index.html -> /v1/); the agent's
+        // web root is the parent of /v1/
+        const basePath = location.pathname.replace(/[^/]*$/, '').replace(/\/v1\/$/, '/')
+        const versionUrl = location.origin + basePath + 'version.txt'
+
+        let isShowingUnreachable = false
+
+        const checkServer = function() {
+          fetch(versionUrl, { cache: 'no-store' }).then(function(res) {
+            if (res.url && /index\.html/.test(res.url)) {
+              show404()
+              return
+            }
+            if (res.status === 502 || res.status === 503 || res.status === 504) {
+              // the page itself was served, but the proxy cannot reach the agent behind it
+              showUnreachable()
+              return
+            }
+            return res.text().then(function(payload) {
+              if (/</.test(payload)) {
+                show404()
+              } else if (isShowingUnreachable) {
+                // the agent is back - start the dashboard again
+                location.reload()
+              }
+            })
+          }).catch(function() {
+            showUnreachable()
+          })
         }
-      }).catch(function() {
-        show404()
-      })
+
+        const showUnreachable = function() {
+          isShowingUnreachable = true
+          showMessage('Cannot reach the Netdata agent', 'The Netdata agent is not responding - retrying every 5 seconds...');
+          setTimeout(checkServer, 5000)
+        }
+
+        checkServer()
+      })()
     </script>
 
 </body>
